@@ -1,5 +1,5 @@
 import { db } from '../storage/db';
-import { getDriveAccessToken } from '../drive/auth';
+import { ensureDriveAccessToken, getDriveAuthSnapshot } from '../drive/auth';
 import { buildSingleTrackChunk } from '../import/parsers';
 import { checkLyricsDurationMatch } from '../import/lyricsPairing';
 import { wordIndex } from '../sync/wordIndex';
@@ -26,7 +26,8 @@ type PermissionHandle = FileSystemDirectoryHandle & {
 
 export async function checkSourcePermission(source: SourceRecord): Promise<'granted' | 'prompt' | 'denied'> {
   if (source.kind === 'google-drive') {
-    return getDriveAccessToken() ? 'granted' : 'prompt';
+    const auth = getDriveAuthSnapshot();
+    return auth.connected ? 'granted' : 'prompt';
   }
   if (source.kind === 'file-batch') {
     return 'granted';
@@ -81,29 +82,88 @@ async function resolveDeviceFile(sourceId: string, path: string[]): Promise<File
   return fh.getFile();
 }
 
+/**
+ * Deduplicate simultaneous in-flight Google Drive downloads for the same driveId
+ * so rapid seeks or concurrent preload calls never fetch the same audio file twice.
+ */
+const inflightDriveBlobs = new Map<string, Promise<Blob>>();
+
+/**
+ * Fetch audio/lyrics directly from Google Drive API (Google Drive -> Browser).
+ * Audio bytes NEVER pass through Cloudflare Workers or Pages Functions.
+ * Features:
+ * - Transparent short-lived token refresh via `/api/auth/token` (and single forced refresh retry on 401)
+ * - Exponential backoff on HTTP 429 / 5xx rate limits
+ * - In-flight request deduplication
+ */
 async function fetchDriveBlob(driveId: string, signal?: AbortSignal): Promise<Blob> {
-  const token = getDriveAccessToken();
-  if (!token) {
-    throw new Error('DRIVE_AUTH_REQUIRED');
+  // Reuse an already-running download for the same file when no independent abort is triggered
+  const existing = inflightDriveBlobs.get(driveId);
+  if (existing && !signal?.aborted) {
+    return existing;
   }
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
+
+  const runFetch = async (): Promise<Blob> => {
+    let token = await ensureDriveAccessToken(false);
+    let refreshedOnce = false;
+    let attempt = 0;
+
+    while (attempt < 4) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        }
+      );
+
+      if (res.status === 401 && !refreshedOnce) {
+        refreshedOnce = true;
+        token = await ensureDriveAccessToken(true);
+        continue;
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('DRIVE_AUTH_REQUIRED');
+      }
+
+      if (res.status === 429 || res.status >= 500) {
+        attempt++;
+        const retryAfter = Number(res.headers.get('Retry-After'));
+        const delayMs =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 10_000)
+            : 450 * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      if (!res.ok) {
+        throw new Error(`Google Drive fetch failed (${res.status})`);
+      }
+
+      return res.blob();
     }
-  );
-  if (res.status === 401 || res.status === 403) {
-    throw new Error('DRIVE_AUTH_REQUIRED');
-  }
-  if (!res.ok) {
-    throw new Error(`Google Drive fetch failed (${res.status})`);
-  }
-  return res.blob();
+
+    throw new Error('Google Drive rate limit reached. Try again in a moment.');
+  };
+
+  const promise = runFetch().finally(() => {
+    if (inflightDriveBlobs.get(driveId) === promise) {
+      inflightDriveBlobs.delete(driveId);
+    }
+  });
+
+  inflightDriveBlobs.set(driveId, promise);
+  return promise;
 }
 
 /**
- * Resolve any TrackFilePointer into a Blob/File without copying into app storage (Plan §4).
+ * Resolve any TrackFilePointer into a Blob/File without copying into app storage.
  */
 export async function resolvePointerToBlob(
   pointer: TrackFilePointer,
@@ -135,7 +195,7 @@ export async function resolveTrackAudioUrl(
 }
 
 /**
- * Lazily load and parse a single track's paired lyrics (.elrc/.lrc/.srt) into db.chunks (Plan §4 & §10).
+ * Lazily load and parse a single track's paired lyrics (.elrc/.lrc/.srt) into db.chunks.
  */
 const inflightLyrics = new Map<string, Promise<boolean>>();
 
@@ -201,7 +261,7 @@ export async function ensureTrackLyricsLoaded(track: TrackRef): Promise<boolean>
   return task;
 }
 
-// Background idle lyrics queue (Plan §4): parses remaining tracks gently without blocking playback
+// Background idle lyrics queue: parses remaining tracks gently without blocking playback
 let bgQueueAbort: AbortController | null = null;
 
 export function stopBackgroundLyricsQueue(): void {
@@ -227,7 +287,7 @@ export function startBackgroundLyricsQueue(tracks: TrackRef[], startAroundIndex:
 
   const processNext = (idx: number) => {
     if (controller.signal.aborted || idx >= pending.length) return;
-    // Limit background eager pre-parsing to 25 nearby tracks for Drive to avoid unnecessary quota burn;
+    // Limit background eager pre-parsing to 12 nearby tracks for Drive to avoid unnecessary quota burn;
     // device folders can parse further when idle.
     const item = pending[idx];
     if (item.lyrics?.kind === 'drive' && idx >= 12) return;

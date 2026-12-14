@@ -427,6 +427,11 @@ export class TimelineMedia {
     if (nextTrack?.lyrics) {
       void ensureTrackLyricsLoaded(nextTrack);
     }
+    // Avoid holding two giant Drive audio blobs in memory simultaneously (>80 MB)
+    if (nextTrack?.file.kind === 'drive' && nextTrack.size > 80 * 1024 * 1024) {
+      this.clearSlot(this.standbySlot);
+      return;
+    }
     void this.loadTrackIntoSlot(this.standbySlot, nextIdx, this.skipIntroSec);
   }
 

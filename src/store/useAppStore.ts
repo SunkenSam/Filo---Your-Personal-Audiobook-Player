@@ -13,7 +13,7 @@ import { wordIndex } from '../sync/wordIndex';
 import { ensureDemoBookSeeded } from '../import/sampleBook';
 import { rescanDeviceSource } from '../import/folderScan';
 import { rescanDriveSource } from '../drive/driveScan';
-import { initDriveAuth } from '../drive/auth';
+import { clearDriveAuthNotice, initDriveAuth, subscribeDriveAuth } from '../drive/auth';
 import type {
   Book,
   Bookmark,
@@ -197,6 +197,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().initialized) return;
 
     initDriveAuth();
+    subscribeDriveAuth((snap) => {
+      if (snap.notice && snap.configured) {
+        get().showToast(snap.notice);
+        clearDriveAuthNotice();
+      }
+    });
     const settings = await loadSavedSettings();
     await ensureDemoBookSeeded();
 
@@ -263,7 +269,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             sourceName: source?.name,
             message:
               kind === 'google-drive'
-                ? 'Google Drive session expired. Sign in to resume streaming.'
+                ? 'Google Drive authorization expired. Reconnect to resume streaming — your local library and progress are preserved.'
                 : `Folder permission needed for "${source?.name || 'your audiobooks folder'}". Tap Reconnect to continue.`,
           },
         });

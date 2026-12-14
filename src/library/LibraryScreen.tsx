@@ -89,7 +89,6 @@ export const LibraryScreen: React.FC = () => {
   const [filterBy, setFilterBy] = useState<LibraryFilter>('all');
   const [heroChapters, setHeroChapters] = useState<Chapter[]>([]);
   const [driveAuth, setDriveAuth] = useState<DriveAuthSnapshot>(() => getDriveAuthSnapshot());
-  const [driveClientDraft, setDriveClientDraft] = useState(settings.driveClientId ?? '');
   const [storage, setStorage] = useState<StorageEstimateInfo>({
     usage: 0,
     quota: 0,
@@ -245,9 +244,8 @@ export const LibraryScreen: React.FC = () => {
       await reconnectSource(permissionBanner.sourceId);
     } else if (permissionBanner.kind === 'google-drive') {
       try {
-        await signInGoogleDrive(settings.driveClientId);
+        await signInGoogleDrive();
         clearPermissionBanner();
-        showToast('Signed in to Google Drive');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Google Drive sign-in failed');
       }
@@ -834,17 +832,33 @@ export const LibraryScreen: React.FC = () => {
                     <span>Disconnect</span>
                   </button>
                 </div>
+              ) : !driveAuth.loading && !driveAuth.configured ? (
+                <div
+                  className="rounded-2xl p-4 text-xs leading-relaxed"
+                  style={{
+                    backgroundColor: 'var(--md-surface-container-low)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <div className="font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                    Google Drive authentication has not been configured yet.
+                  </div>
+                  Configure your Cloudflare Pages D1 binding and Google OAuth credentials after deploying to enable Google Drive streaming. All local device folders and offline audiobooks work right away.
+                </div>
               ) : (
                 <div className="space-y-3">
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Connect read-only Google Drive access to scan and stream multi-track audiobooks without downloading them to device storage.
+                    {driveAuth.needsReauth
+                      ? 'Google Drive authorization expired (Google Testing-mode tokens expire every 7 days). Reconnect to resume streaming — your local library, bookmarks, and playback positions are preserved.'
+                      : 'Connect read-only Google Drive access to scan and stream multi-track audiobooks directly from Google Drive to your browser without downloading them to device storage.'}
                   </p>
                   <button
                     type="button"
+                    disabled={driveAuth.loading}
                     onClick={() =>
-                      void signInGoogleDrive(settings.driveClientId)
-                        .then(() => showToast('Connected Google Drive'))
-                        .catch((err) => showToast(err instanceof Error ? err.message : 'Sign-in failed'))
+                      void signInGoogleDrive().catch((err) =>
+                        showToast(err instanceof Error ? err.message : 'Sign-in failed')
+                      )
                     }
                     className="gsi-material-button"
                   >
@@ -857,43 +871,13 @@ export const LibraryScreen: React.FC = () => {
                           <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l7.98-6.19C6.51 42.62 14.62 48 24 48z" />
                         </svg>
                       </div>
-                      <span className="gsi-material-button-contents">Sign in with Google</span>
+                      <span className="gsi-material-button-contents">
+                        {driveAuth.needsReauth ? 'Reconnect with Google' : 'Sign in with Google'}
+                      </span>
                     </div>
                   </button>
                 </div>
               )}
-
-              {/* Optional custom Web OAuth Client ID */}
-              <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                <label className="text-xs block" style={{ color: 'var(--text-muted)' }}>
-                  Optional custom Google OAuth Web Client ID
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={driveClientDraft}
-                    onChange={(e) => setDriveClientDraft(e.target.value)}
-                    placeholder="Leave blank to use built-in sign-in"
-                    className="flex-1 min-w-0 h-10 rounded-xl px-3 text-xs border"
-                    style={{
-                      backgroundColor: 'var(--md-surface-container-low)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateSettings({ driveClientId: driveClientDraft.trim() });
-                      showToast('Saved OAuth client preference');
-                    }}
-                    className="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--md-surface-container-high)' }}
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
             </section>
 
             {/* Connected Sources (Folders & Drive) */}

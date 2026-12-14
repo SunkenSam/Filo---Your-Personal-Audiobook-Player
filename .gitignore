@@ -1,8 +1,23 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment & local secrets
+.env
+.env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+
+# Cloudflare Wrangler & local D1 state
+.wrangler/
+
+# Private keys, certificates, and legacy provider config
+*.pem
+*.key
+firebase-applet-config.json
+public/assets/aistudio/

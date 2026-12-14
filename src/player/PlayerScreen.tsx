@@ -278,10 +278,8 @@ export const PlayerScreen: React.FC = () => {
       if (ok) void audioEngine.play();
     } else if (permissionBanner.kind === 'google-drive') {
       try {
-        await signInGoogleDrive(settings.driveClientId);
+        await signInGoogleDrive();
         clearPermissionBanner();
-        showToast('Reconnected Google Drive');
-        void audioEngine.play();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Google Drive sign-in failed');
       }

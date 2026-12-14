@@ -1,5 +1,5 @@
 import { db } from '../storage/db';
-import { getDriveAccessToken } from './auth';
+import { ensureDriveAccessToken, getDriveAuthSnapshot } from './auth';
 import { saveBookCoverFromBlob, saveGeneratedBookCover } from '../storage/covers';
 import { readAudioTags, type ByteReader } from '../import/mp4Tags';
 import {
@@ -88,8 +88,8 @@ export function parseDriveFolderId(input: string): string | null {
 }
 
 async function driveFetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const token = getDriveAccessToken();
-  if (!token) throw new Error('DRIVE_AUTH_REQUIRED');
+  let token = await ensureDriveAccessToken(false);
+  let refreshedOnce = false;
 
   let attempt = 0;
   while (attempt < 4) {
@@ -97,12 +97,21 @@ async function driveFetchJson<T>(url: string, signal?: AbortSignal): Promise<T> 
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
+    if (res.status === 401 && !refreshedOnce) {
+      refreshedOnce = true;
+      token = await ensureDriveAccessToken(true);
+      continue;
+    }
     if (res.status === 401 || res.status === 403) {
       throw new Error('DRIVE_AUTH_REQUIRED');
     }
     if (res.status === 429 || res.status >= 500) {
       attempt++;
-      const delay = 400 * Math.pow(2, attempt);
+      const retryAfter = Number(res.headers.get('Retry-After'));
+      const delay =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10_000)
+          : 400 * Math.pow(2, attempt);
       await new Promise((r) => setTimeout(r, delay));
       continue;
     }
@@ -180,11 +189,11 @@ export function createDriveRangeReader(
   return {
     size,
     async read(offset: number, length: number): Promise<Uint8Array> {
-      const token = getDriveAccessToken();
-      if (!token) throw new Error('DRIVE_AUTH_REQUIRED');
       if (offset >= size || length <= 0) return new Uint8Array(0);
       const end = Math.min(size - 1, offset + length - 1);
 
+      let token = await ensureDriveAccessToken(false);
+      let refreshedOnce = false;
       let attempt = 0;
       while (attempt < 4) {
         const res = await fetch(
@@ -197,12 +206,22 @@ export function createDriveRangeReader(
             signal,
           }
         );
+        if (res.status === 401 && !refreshedOnce) {
+          refreshedOnce = true;
+          token = await ensureDriveAccessToken(true);
+          continue;
+        }
         if (res.status === 401 || res.status === 403) {
           throw new Error('DRIVE_AUTH_REQUIRED');
         }
         if (res.status === 429 || res.status >= 500) {
           attempt++;
-          await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt)));
+          const retryAfter = Number(res.headers.get('Retry-After'));
+          const delay =
+            Number.isFinite(retryAfter) && retryAfter > 0
+              ? Math.min(retryAfter * 1000, 10_000)
+              : 350 * Math.pow(2, attempt);
+          await new Promise((r) => setTimeout(r, delay));
           continue;
         }
         if (!res.ok) {
@@ -626,7 +645,7 @@ export async function commitDriveScanToLibrary(
       }
       if (!savedCover && draft.folderCover && draft.folderCover.filePointer.kind === 'drive') {
         try {
-          const token = getDriveAccessToken();
+          const token = await ensureDriveAccessToken(false);
           if (token) {
             const res = await fetch(
               `${DRIVE_API}/${encodeURIComponent(draft.folderCover.filePointer.driveId)}?alt=media&supportsAllDrives=true`,
@@ -663,7 +682,12 @@ export async function rescanDriveSource(sourceId: string): Promise<{
   if (!source || source.kind !== 'google-drive' || !source.driveFolderId) {
     return { newTracks: 0, updatedBooks: 0 };
   }
-  if (!getDriveAccessToken()) {
+  if (!getDriveAuthSnapshot().connected) {
+    return { needsAuth: true, newTracks: 0, updatedBooks: 0 };
+  }
+  try {
+    await ensureDriveAccessToken(false);
+  } catch {
     return { needsAuth: true, newTracks: 0, updatedBooks: 0 };
   }
 

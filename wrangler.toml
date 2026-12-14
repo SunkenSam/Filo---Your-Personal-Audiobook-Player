@@ -1,0 +1,24 @@
+# Cloudflare Pages + Functions + D1 configuration for Folio
+# Keep all secrets out of this file — configure secrets in the Cloudflare Dashboard
+# (Pages > Settings > Environment variables as Encrypted Secrets) or via `wrangler pages secret put`.
+#
+# Required Cloudflare Pages Secrets (configure AFTER deploying Pages and creating Google OAuth credentials):
+#   GOOGLE_CLIENT_ID      - Google Cloud Web Application OAuth Client ID
+#   GOOGLE_CLIENT_SECRET  - Google Cloud Web Application OAuth Client Secret
+#   TOKEN_ENCRYPTION_KEY  - 32-byte base64url (or 64-char hex) key for AES-256-GCM token encryption
+#
+# Optional Environment Variable:
+#   APP_ORIGIN            - Canonical origin (e.g. https://your-project.pages.dev or custom domain)
+
+name = "folio-audiobook-reader"
+compatibility_date = "2025-02-01"
+pages_build_output_dir = "dist"
+
+# Uncomment and fill in your real D1 database_id after running:
+#   npx wrangler d1 create folio-auth
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "folio-auth"
+# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+# migrations_dir = "migrations"

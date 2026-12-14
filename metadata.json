@@ -1,0 +1,6 @@
+{
+  "name": "Folio — Synced Audiobook Reader",
+  "description": "Local-first installable audiobook reader with word-timed Enhanced LRC/SRT sync, Lyrics and Book reading modes, chapter navigation, bookmarks, and offline OPFS storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
